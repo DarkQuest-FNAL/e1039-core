@@ -74,6 +74,8 @@ public:
   void enableOptimization() { optimize = true; }
   // Fitting in the target center (Abi)
   void enable_fit_target_center() { fit_target_center = true; }
+  /// Vertex chi2 by which the in-iron hypothesis has to beat the prompt and out-of-iron ones (default 0)
+  void set_chisq_margin_in_iron(double margin) { m_chisq_margin_in_iron = margin; }
 
   /// Set the convergence control parameters
   void setControlParameter(int nMaxIteration, double tolerance)
@@ -107,8 +109,9 @@ public:
   double findSingleMuonVertex(TrkPar &_trkpar_start);
 
   TVector3 Interpolator(SRecTrack &track1, SRecTrack &track2, double zval);
-  /// Reject a vertex hypothesis inside FMAG when either track, swum to that z, has already passed its bend turning point
-  bool passesBendSign(SRecTrack &track1, SRecTrack &track2, double zval);
+  /// Bend-plane crossings of the two tracks swum back through FMAG: `prompt` where both have the bend of a prompt muon,
+  /// `inIron` where one is still heading inwards (a decay inside the iron). z = -9999 when there is no such crossing
+  void findFMagCrossings(SRecTrack &track1, SRecTrack &track2, TVector3 &prompt, TVector3 &inIron);
 
   /// Gets
   double getVertexZ0() { return _vtxpar_curr._r[2][0]; }
@@ -222,6 +225,8 @@ private:
   double s_z_vertex_eval;
 
   bool m_displaced;
+  int m_index_in_iron = -1;             ///< index of the in-iron hypothesis of the current pair, -1 if none
+  double m_chisq_margin_in_iron = 0.;   ///< see set_chisq_margin_in_iron
 };
 
 #endif
