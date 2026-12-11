@@ -391,10 +391,18 @@ int VertexFit::setRecEvent(SRecEvent *recEvent, int sign1, int sign2)
             }
           }
         }
-        if (posSt1.Z() < 490)
+
+        // The out-of-iron hypotheses above compete, on vertex chi2 and with the same prior, with a prompt vertex and
+        // with a decay inside the FMAG iron, both seeded where the tracks swum back through the field cross
+        m_displaced = true;
+        TVector3 posPrompt, posInIron;
+        findFMagCrossings(track_pos, track_neg, posPrompt, posInIron);
+        if (posPrompt.Z() < -9000.) posPrompt = findDimuonVertexFast(track_pos, track_neg);
+        addHypothesis(posPrompt.X(), posPrompt.Y(), posPrompt.Z(), 10.0, 10.0, 10.0);
+        if (posInIron.Z() > -9000.)
         {
-          addHypothesis(xintY, yintY, zintY, 10.0, 10.0, 10.0);
-          addHypothesis(xintX, yintX, zintX, 10.0, 10.0, 10.0);
+          m_index_in_iron = z_start.size();
+          addHypothesis(posInIron.X(), posInIron.Y(), posInIron.Z(), 10.0, 10.0, 10.0);
         }
       }
 
@@ -514,6 +522,31 @@ TVector3 VertexFit::Interpolator(SRecTrack &track1, SRecTrack &track2, double zv
   return TVector3(xint, yint, zval);
 }
 
+void VertexFit::findFMagCrossings(SRecTrack &track1, SRecTrack &track2, TVector3 &prompt, TVector3 &inIron)
+{
+  // Swim both tracks back through FMAG (pT kick + energy loss, as in findDimuonVertexFast); step 0 is the downstream face
+  TVector3 pos1[NSTEPS_FMAG + NSTEPS_TARGET + 1], mom1[NSTEPS_FMAG + NSTEPS_TARGET + 1];
+  TVector3 pos2[NSTEPS_FMAG + NSTEPS_TARGET + 1], mom2[NSTEPS_FMAG + NSTEPS_TARGET + 1];
+  track1.swimToVertex(pos1, mom1);
+  track2.swimToVertex(pos2, mom2);
+
+  prompt.SetXYZ(0., 0., -9999.);
+  inIron.SetXYZ(0., 0., -9999.);
+  for (int iStep = 1; iStep <= NSTEPS_FMAG; ++iStep)
+  {
+    // the tracks cross in the bend plane where their x separation changes sign
+    if ((pos1[iStep - 1].X() - pos2[iStep - 1].X()) * (pos1[iStep].X() - pos2[iStep].X()) > 0) continue;
+
+    // muons from a prompt vertex have both been bent outwards by here; one still heading inwards means the pair
+    // was made inside the iron. Keep the most upstream crossing of the first kind and the most downstream of the second
+    const bool bentOutwards = FMAGSTR * track1.getCharge() * mom1[iStep].Px() > 0 && FMAGSTR * track2.getCharge() * mom2[iStep].Px() > 0;
+    if (bentOutwards)
+      prompt = 0.5 * (pos1[iStep] + pos2[iStep]);
+    else if (inIron.Z() < -9000.)
+      inIron = 0.5 * (pos1[iStep] + pos2[iStep]);
+  }
+}
+
 TVector3 VertexFit::findVertexDumpSt1(SRecTrack &track1, SRecTrack &track2)
 {
   int NSteps_St1 = 110;
@@ -614,6 +647,7 @@ void VertexFit::init()
   sig_x_start.clear();
   y_start.clear();
   sig_y_start.clear();
+  m_index_in_iron = -1;
 
   /// Two default starting points
   // addHypothesis(Z_DUMP, 50.);
@@ -675,10 +709,12 @@ int VertexFit::processOnePair()
 
     if (m_displaced)
     {
-      if (_chisq_vertex < chisq_min && _chisq_kalman < 99999 && _chisq_vertex > 0.00001)
+      // the in-iron hypothesis has to beat the others by m_chisq_margin_in_iron
+      const double chisq = _chisq_vertex + (i == m_index_in_iron ? m_chisq_margin_in_iron : 0.);
+      if (chisq < chisq_min && _chisq_kalman < 99999 && _chisq_vertex > 0.00001)
       {
         index_min = i;
-        chisq_min = _chisq_vertex;
+        chisq_min = chisq;
       }
     }
     else
@@ -903,9 +939,13 @@ int VertexFit::findVertex()
 
 void VertexFit::updateVertex()
 {
-  double p = fabs(1. / _node_vertex.getFiltered()._state_kf[0][0]);
-  double px = _node_vertex.getFiltered()._state_kf[1][0];
-  double py = _node_vertex.getFiltered()._state_kf[2][0];
+  // The filtered state has been pulled onto the beam axis (SIGX_BEAM, SIGY_BEAM), which hides how far apart the two
+  // tracks are. In displaced mode use the track as extrapolated to the vertex plane, so that the vertex chi2 measures
+  // how well the tracks meet in x and y
+  TrkPar &trk = m_displaced ? _node_vertex.getPredicted() : _node_vertex.getFiltered();
+  double p = fabs(1. / trk._state_kf[0][0]);
+  double px = trk._state_kf[1][0];
+  double py = trk._state_kf[2][0];
   double pz = sqrt(p * p - px * px - py * py);
 
   /// Set the projector matrix from track state vector to the coordinate
@@ -921,8 +961,8 @@ void VertexFit::updateVertex()
   vertex_dummy.Zero();
   vertex_dummy[2][0] = _vtxpar_curr._r[2][0];
 
-  TMatrixD mxy = _node_vertex.getFiltered()._state_kf.GetSub(3, 4, 0, 0);
-  TMatrixD Vxy = _node_vertex.getFiltered()._covar_kf.GetSub(3, 4, 3, 4);
+  TMatrixD mxy = trk._state_kf.GetSub(3, 4, 0, 0);
+  TMatrixD Vxy = trk._covar_kf.GetSub(3, 4, 3, 4);
   TMatrixD S = SMatrix::invertMatrix(Vxy + SMatrix::getABCt(H, _vtxpar_curr._cov, H));
   TMatrixD K = SMatrix::getABtC(_vtxpar_curr._cov, H, S);
   TMatrixD zeta = mxy - H * (_vtxpar_curr._r - vertex_dummy);
